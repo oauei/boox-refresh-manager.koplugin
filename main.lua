@@ -34,7 +34,6 @@ local orig_reader_paging_onPanRelease = nil
 local orig_reader_paging_onSwipe = nil
 local orig_reader_saveSetting = nil
 local orig_docsettings_flush = nil
-local orig_android_setScreenOrientation = nil
 local SCREEN_ORIENTATION_FULL_USER = 13
 local scroll_settle_cb = nil
 local scroll_fallback_cb = nil
@@ -1373,19 +1372,57 @@ function BooxRefreshManager:installScrollPanHooks()
     end
 end
 
+local function setFullUserOrientationViaJNI(p_android)
+    if not (p_android and p_android.app ~= nil and p_android.app.activity ~= nil
+        and p_android.app.activity.clazz ~= nil)
+    then
+        return false
+    end
+    local applied = false
+    withJNIEnv(p_android, function(env, ffi)
+        local clazz = p_android.app.activity.clazz
+        local act_cls = (env[0].GetObjectClass and env[0].GetObjectClass(env, clazz))
+            or env[0].FindClass(env, "android/app/Activity")
+        if act_cls ~= nil then
+            local mid = env[0].GetMethodID(env, act_cls, "setRequestedOrientation", "(I)V")
+            if mid ~= nil then
+                env[0].CallVoidMethod(env, clazz, mid, ffi.cast("jint", SCREEN_ORIENTATION_FULL_USER))
+                if not clearJNIException(env) then
+                    applied = true
+                end
+            else
+                clearJNIException(env)
+            end
+            env[0].DeleteLocalRef(env, act_cls)
+        else
+            clearJNIException(env)
+        end
+    end)
+    return applied
+end
+
 local function enforceSystemAutorotation(p_android)
     if not p_android then return end
-    local wrapped = false
+    -- Real android-luajit-launcher orientation setter: android.orientation.set(new_orientation).
+    -- Route directly to JNI setRequestedOrientation(13); android.lua rejects 13 > FULL_SENSOR (10).
+    if type(p_android.orientation) == "table" and type(p_android.orientation.set) == "function" then
+        if not p_android.orientation._brm_full_user_patched then
+            p_android.orientation._brm_full_user_patched = true
+            p_android.orientation._brm_orig_set = p_android.orientation.set
+            p_android.orientation.set = function(_orientation)
+                return setFullUserOrientationViaJNI(p_android)
+            end
+        end
+    end
+    -- Defensive aliases
     if type(p_android.setScreenOrientation) == "function" then
         if not p_android._brm_full_user_patched then
             p_android._brm_full_user_patched = true
-            orig_android_setScreenOrientation = p_android.setScreenOrientation
+            p_android._brm_orig_setScreenOrientation = p_android.setScreenOrientation
             p_android.setScreenOrientation = function(_orientation)
-                return orig_android_setScreenOrientation(SCREEN_ORIENTATION_FULL_USER)
+                return setFullUserOrientationViaJNI(p_android)
             end
         end
-        pcall(p_android.setScreenOrientation, SCREEN_ORIENTATION_FULL_USER)
-        wrapped = true
     end
     if type(p_android.screen) == "table" and type(p_android.screen.setOrientation) == "function" then
         if not p_android.screen._brm_full_user_patched then
@@ -1393,32 +1430,13 @@ local function enforceSystemAutorotation(p_android)
             local orig_sc = p_android.screen.setOrientation
             p_android.screen._brm_orig_setOrientation = orig_sc
             p_android.screen.setOrientation = function(_orientation)
-                return orig_sc(SCREEN_ORIENTATION_FULL_USER)
+                return setFullUserOrientationViaJNI(p_android)
             end
         end
-        pcall(p_android.screen.setOrientation, SCREEN_ORIENTATION_FULL_USER)
-        wrapped = true
     end
-    -- Direct JNI Activity.setRequestedOrientation(SCREEN_ORIENTATION_FULL_USER) on ANativeActivity.clazz
-    if not wrapped and p_android.app and p_android.app.activity and p_android.app.activity.clazz ~= nil then
-        withJNIEnv(p_android, function(env, ffi)
-            local clazz = p_android.app.activity.clazz
-            local act_cls = (env[0].GetObjectClass and env[0].GetObjectClass(env, clazz))
-                or env[0].FindClass(env, "android/app/Activity")
-            if act_cls ~= nil then
-                local mid = env[0].GetMethodID(env, act_cls, "setRequestedOrientation", "(I)V")
-                if mid ~= nil then
-                    env[0].CallVoidMethod(env, clazz, mid, ffi.cast("jint", SCREEN_ORIENTATION_FULL_USER))
-                    clearJNIException(env)
-                else
-                    clearJNIException(env)
-                end
-                env[0].DeleteLocalRef(env, act_cls)
-            else
-                clearJNIException(env)
-            end
-        end)
-    end
+    -- Always re-assert Activity.setRequestedOrientation(SCREEN_ORIENTATION_FULL_USER) via JNI
+    -- so FileManager <-> ReaderUI transitions cannot leave MainActivity locked to portrait/reverse-portrait.
+    setFullUserOrientationViaJNI(p_android)
 end
 
 function BooxRefreshManager:installRotationPersistenceGuard()
@@ -1468,6 +1486,9 @@ function BooxRefreshManager:onReaderReady()
             doc_settings:delSetting("kopt_rotation_mode")
         end)
     end
+    -- Re-assert FULL_USER (13) BEFORE early-return guards so scroll-mode books and
+    -- disabled-clamping mode still stay unlocked for Android system autorotation.
+    enforceSystemAutorotation(getAndroidModule())
     if not WaveformClamper.enabled then
         return
     end
@@ -1580,21 +1601,9 @@ function BooxRefreshManager:onDestroy()
         end
         orig_docsettings_flush = nil
     end
-    local p_android = getAndroidModule()
-    if p_android then
-        local restore_set = orig_android_setScreenOrientation or p_android._brm_orig_setScreenOrientation
-        if restore_set then
-            p_android.setScreenOrientation = restore_set
-            p_android._brm_full_user_patched = nil
-            p_android._brm_orig_setScreenOrientation = nil
-        end
-        if type(p_android.screen) == "table" and p_android.screen._brm_orig_setOrientation then
-            p_android.screen.setOrientation = p_android.screen._brm_orig_setOrientation
-            p_android.screen._brm_full_user_patched = nil
-            p_android.screen._brm_orig_setOrientation = nil
-        end
-    end
-    orig_android_setScreenOrientation = nil
+    -- Keep android.setScreenOrientation / android.screen.setOrientation FULL_USER (13)
+    -- wrappers intact across FileManager <-> ReaderUI transitions so ReaderUI:init()
+    -- cannot lock orientation before the next BooxRefreshManager instance initializes.
 end
 
 function BooxRefreshManager:addToMainMenu(menu_items)
