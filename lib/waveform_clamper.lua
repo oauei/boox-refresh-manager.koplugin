@@ -63,7 +63,7 @@ function WaveformClamper.isReaderDocumentView()
 end
 
 -- Clamps refresh mode requested by UIManager:setDirty or widgets
-function WaveformClamper.clampMode(widget, mode)
+function WaveformClamper.clampMode(_widget, mode)
     if not WaveformClamper.enabled then
         return mode
     end
