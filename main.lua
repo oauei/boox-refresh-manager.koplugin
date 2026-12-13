@@ -56,7 +56,7 @@ local function getReaderRegalMode()
             return mode
         end
     end
-    return "regal_plus"
+    return "regal"
 end
 
 local _REGAL_CONFIG_JSON = nil
@@ -94,6 +94,7 @@ end
 local SMOOTH_APP_CONFIG_JSON = buildSmoothAppConfigJSON()
 local scroll_oec_smooth_active = false
 local scroll_app_scope_dirty = false
+local reader_sf_armed_mode = nil
 
 local function isContinuousScrollSession()
     return active_scroll_view ~= nil and active_scroll_view.page_scroll == true
@@ -220,6 +221,7 @@ end
 -- Resets byPass(0), applies UI animation scheme/anti-flicker, disables SurfaceFlinger's debouncer/Regal/dither,
 -- and applies app-scope EPD mode so UI/Menu/Bookshelf partial buffer swaps update without waveform 16 white flashes.
 local function disarmSurfaceFlingerRegal(env, ffi_mod, vuh_cls, epd_mode, anti_flicker, enable_dither, turbo_level, skip_app_scope)
+    reader_sf_armed_mode = nil
     local target_epd_mode = epd_mode or WaveformClamper.ui_epd_mode or 5
     local target_anti_flicker = (anti_flicker ~= nil) and anti_flicker or 10
     local target_dither = (enable_dither == true) and 1 or 0
@@ -660,18 +662,22 @@ function BooxRefreshManager:installScreenHooks(p_android)
             local active_android = p_android or getAndroidModule()
             restoreRegalOECIfNeeded(active_android, false)
             local mode = getReaderRegalMode()
-            withViewUpdateHelper(active_android, function(env, ffi_mod, vuh_cls)
-                armSurfaceFlingerRegalForReader(env, ffi_mod, vuh_cls, mode)
-                logger.info(string.format("[BooxRefreshManager] refreshUIImp armed SurfaceFlinger Regal (%s) for Reader: scheme(1), antiFlicker(0), byPass(0), clearAppScopeUpdate(0..2), enableRegal(true), enableDither(true), debouncer(%s)",
-                    mode, tostring(mode ~= "regal")))
-            end)
+            if reader_sf_armed_mode ~= mode then
+                withViewUpdateHelper(active_android, function(env, ffi_mod, vuh_cls)
+                    armSurfaceFlingerRegalForReader(env, ffi_mod, vuh_cls, mode)
+                    reader_sf_armed_mode = mode
+                    logger.info(string.format("[BooxRefreshManager] refreshUIImp armed SurfaceFlinger Regal (%s) for Reader: scheme(1), antiFlicker(0), byPass(0), clearAppScopeUpdate(0..2), enableRegal(true), enableDither(true), debouncer(%s)",
+                        mode, tostring(mode ~= "regal")))
+                end)
+            end
             scroll_sf_disarmed = false
             scroll_app_scope_dirty = true
             return orig_ui_imp(self_scr, x, y, w, h)
         end
         if not in_reader_doc then
-            -- Menu/dialog/bookshelf UI redraws overwrite SurfaceFlinger epdMode; force Smooth re-assertion on next pan
+            -- Menu/dialog/bookshelf UI redraws overwrite SurfaceFlinger epdMode; force Smooth/Regal re-assertion next time
             scroll_sf_disarmed = false
+            reader_sf_armed_mode = nil
         end
 
         local active_android = p_android or getAndroidModule()
@@ -836,11 +842,14 @@ function BooxRefreshManager:installScreenHooks(p_android)
             local active_android = p_android or getAndroidModule()
             restoreRegalOECIfNeeded(active_android, false)
             local mode = getReaderRegalMode()
-            withViewUpdateHelper(active_android, function(env, ffi_mod, vuh_cls)
-                armSurfaceFlingerRegalForReader(env, ffi_mod, vuh_cls, mode)
-                logger.info(string.format("[BooxRefreshManager] %s armed SurfaceFlinger Regal (%s) for Reader: scheme(1), antiFlicker(0), byPass(0), clearAppScopeUpdate(0..2), enableRegal(true), enableDither(true), debouncer(%s)",
-                    method_name, mode, tostring(mode ~= "regal")))
-            end)
+            if reader_sf_armed_mode ~= mode then
+                withViewUpdateHelper(active_android, function(env, ffi_mod, vuh_cls)
+                    armSurfaceFlingerRegalForReader(env, ffi_mod, vuh_cls, mode)
+                    reader_sf_armed_mode = mode
+                    logger.info(string.format("[BooxRefreshManager] %s armed SurfaceFlinger Regal (%s) for Reader: scheme(1), antiFlicker(0), byPass(0), clearAppScopeUpdate(0..2), enableRegal(true), enableDither(true), debouncer(%s)",
+                        method_name, mode, tostring(mode ~= "regal")))
+                end)
+            end
             scroll_sf_disarmed = false
             scroll_app_scope_dirty = true
             return orig_imp(self_scr, x, y, w, h)
@@ -863,11 +872,14 @@ function BooxRefreshManager:installScreenHooks(p_android)
                 local active_android = p_android or getAndroidModule()
                 restoreRegalOECIfNeeded(active_android, false)
                 local mode = getReaderRegalMode()
-                withViewUpdateHelper(active_android, function(env, ffi_mod, vuh_cls)
-                    armSurfaceFlingerRegalForReader(env, ffi_mod, vuh_cls, mode)
-                    logger.info(string.format("[BooxRefreshManager] refreshFastImp armed SurfaceFlinger Regal (%s) for Reader: scheme(1), antiFlicker(0), byPass(0), clearAppScopeUpdate(0..2), enableRegal(true), enableDither(true), debouncer(%s)",
-                        mode, tostring(mode ~= "regal")))
-                end)
+                if reader_sf_armed_mode ~= mode then
+                    withViewUpdateHelper(active_android, function(env, ffi_mod, vuh_cls)
+                        armSurfaceFlingerRegalForReader(env, ffi_mod, vuh_cls, mode)
+                        reader_sf_armed_mode = mode
+                        logger.info(string.format("[BooxRefreshManager] refreshFastImp armed SurfaceFlinger Regal (%s) for Reader: scheme(1), antiFlicker(0), byPass(0), clearAppScopeUpdate(0..2), enableRegal(true), enableDither(true), debouncer(%s)",
+                            mode, tostring(mode ~= "regal")))
+                    end)
+                end
                 scroll_sf_disarmed = false
                 scroll_app_scope_dirty = true
             end
@@ -1502,6 +1514,7 @@ function BooxRefreshManager:onReaderReady()
         local mode = getReaderRegalMode()
         withViewUpdateHelper(active_android, function(env, ffi_mod, vuh_cls)
             armSurfaceFlingerRegalForReader(env, ffi_mod, vuh_cls, mode)
+            reader_sf_armed_mode = mode
             logger.info(string.format("[BooxRefreshManager] onReaderReady armed SurfaceFlinger Regal (%s) for non-scrolly book", mode))
         end)
         scroll_sf_disarmed = false
@@ -1516,6 +1529,7 @@ function BooxRefreshManager:onSuspend()
     active_scroll_rp = nil
     WaveformClamper.scroll_pan_active = false
     scroll_sf_disarmed = false
+    reader_sf_armed_mode = nil
     restoreRegalOECIfNeeded(nil, false)
     scroll_app_scope_dirty = false
     scroll_releasing = false
@@ -1531,6 +1545,7 @@ function BooxRefreshManager:onPause()
     active_scroll_rp = nil
     WaveformClamper.scroll_pan_active = false
     scroll_sf_disarmed = false
+    reader_sf_armed_mode = nil
     restoreRegalOECIfNeeded(nil, false)
     scroll_app_scope_dirty = false
     scroll_releasing = false
@@ -1541,6 +1556,7 @@ end
 
 function BooxRefreshManager:onResume()
     -- Intentionally no JNI calls during APP_CMD_RESUME to keep JVM thread state clean.
+    reader_sf_armed_mode = nil
 end
 
 function BooxRefreshManager:onDestroy()
@@ -1550,6 +1566,7 @@ function BooxRefreshManager:onDestroy()
     active_scroll_rp = nil
     WaveformClamper.scroll_pan_active = false
     scroll_sf_disarmed = false
+    reader_sf_armed_mode = nil
     scroll_oec_smooth_active = false
     scroll_app_scope_dirty = false
     scroll_releasing = false
@@ -1641,10 +1658,11 @@ function BooxRefreshManager:addToMainMenu(menu_items)
                 },
                 {
                     text = _("Reader Regal Mode"),
-                    help_text = _("Choose which Boox Regal profile is applied for in-book reading (Regal Plus [updateMode 5] is the default; Regal [updateMode 3] disables the SurfaceFlinger debouncer)."),
+                    help_text = _("Choose which Boox Regal profile is applied for in-book reading (Regal [updateMode 3] is single-pass without the delayed debouncer; Regal Plus [updateMode 5] enables the two-pass SurfaceFlinger debouncer)."),
                     keep_menu_open = true,
                     sub_item_table_func = function()
                         local function selectReaderRegalMode(mode, touchmenu_instance)
+                            reader_sf_armed_mode = nil
                             if G_reader_settings and G_reader_settings.saveSetting then
                                 G_reader_settings:saveSetting("boox_refresh_manager_reader_regal_mode", mode)
                                 pcall(function() G_reader_settings:flush() end)
@@ -1659,20 +1677,8 @@ function BooxRefreshManager:addToMainMenu(menu_items)
                         end
                         return {
                             {
-                                text = _("Regal Plus (Default)"),
-                                help_text = _("Uses Boox UPDATE_MODE_REGAL_PLUS (updateMode 5) with SurfaceFlinger debouncer enabled for in-book reading."),
-                                radio = true,
-                                checked_func = function()
-                                    return getReaderRegalMode() == "regal_plus"
-                                end,
-                                keep_menu_open = true,
-                                callback = function(touchmenu_instance)
-                                    selectReaderRegalMode("regal_plus", touchmenu_instance)
-                                end,
-                            },
-                            {
-                                text = _("Regal"),
-                                help_text = _("Uses Boox UPDATE_MODE_REGAL (updateMode 3) without the SurfaceFlinger debouncer for in-book reading."),
+                                text = _("Regal (Default)"),
+                                help_text = _("Uses Boox UPDATE_MODE_REGAL (updateMode 3) single-pass Regal without the delayed SurfaceFlinger debouncer."),
                                 radio = true,
                                 checked_func = function()
                                     return getReaderRegalMode() == "regal"
@@ -1680,6 +1686,18 @@ function BooxRefreshManager:addToMainMenu(menu_items)
                                 keep_menu_open = true,
                                 callback = function(touchmenu_instance)
                                     selectReaderRegalMode("regal", touchmenu_instance)
+                                end,
+                            },
+                            {
+                                text = _("Regal Plus"),
+                                help_text = _("Uses Boox UPDATE_MODE_REGAL_PLUS (updateMode 5) with two-pass SurfaceFlinger debouncer enabled."),
+                                radio = true,
+                                checked_func = function()
+                                    return getReaderRegalMode() == "regal_plus"
+                                end,
+                                keep_menu_open = true,
+                                callback = function(touchmenu_instance)
+                                    selectReaderRegalMode("regal_plus", touchmenu_instance)
                                 end,
                             },
                         }
