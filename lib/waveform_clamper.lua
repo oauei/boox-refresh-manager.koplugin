@@ -62,6 +62,54 @@ function WaveformClamper.isReaderDocumentView()
     return true
 end
 
+-- Returns true when ReaderUI is the active document view and `widget` (or its owning
+-- window via `.ui` / `.parent`) is a buried window strictly underneath ReaderUI on
+-- UIManager._window_stack (e.g. hidden FileManager, FileChooser, or BookshelfWidget).
+function WaveformClamper.isBuriedUnderReader(widget)
+    if not WaveformClamper.enabled or type(widget) ~= "table" then
+        return false
+    end
+    if not WaveformClamper.isReaderDocumentView() then
+        return false
+    end
+
+    local stack = UIManager and UIManager._window_stack
+    if not stack or #stack < 2 then
+        return false
+    end
+
+    local reader_idx = nil
+    local reader_widget = nil
+    for i = #stack, 1, -1 do
+        local entry = stack[i]
+        local w = (type(entry) == "table" and entry.widget) or entry
+        if w and not w.invisible and not w.toast then
+            reader_idx = i
+            reader_widget = w
+            break
+        end
+    end
+    if not reader_idx or reader_idx <= 1 then
+        return false
+    end
+
+    if widget == reader_widget or widget.ui == reader_widget or widget.parent == reader_widget then
+        return false
+    end
+
+    for i = 1, reader_idx - 1 do
+        local entry = stack[i]
+        local buried = (type(entry) == "table" and entry.widget) or entry
+        if type(buried) == "table" and buried ~= reader_widget then
+            if widget == buried or widget.ui == buried or widget.parent == buried then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
 -- Clamps refresh mode requested by UIManager:setDirty or widgets
 function WaveformClamper.clampMode(_widget, mode)
     if not WaveformClamper.enabled then

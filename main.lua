@@ -925,6 +925,10 @@ function BooxRefreshManager:init()
         orig_setDirty = UIManager.setDirty
         UIManager.setDirty = function(self_ui, widget, mode, ...)
             if WaveformClamper.enabled then
+                if WaveformClamper.isBuriedUnderReader and WaveformClamper.isBuriedUnderReader(widget) then
+                    logger.dbg("[BooxRefreshManager] Dropped setDirty for buried widget under ReaderUI")
+                    return
+                end
                 if WaveformClamper.scroll_pan_active and scroll_releasing and rescheduleScrollSettle then
                     rescheduleScrollSettle(0.15)
                 end
