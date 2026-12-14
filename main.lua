@@ -94,6 +94,7 @@ end
 local SMOOTH_APP_CONFIG_JSON = buildSmoothAppConfigJSON()
 local scroll_oec_smooth_active = false
 local scroll_app_scope_dirty = false
+local pending_initial_book_open_regal = false
 
 local function isContinuousScrollSession()
     return active_scroll_view ~= nil and active_scroll_view.page_scroll == true
@@ -220,6 +221,7 @@ end
 -- Resets byPass(0), applies UI animation scheme/anti-flicker, disables SurfaceFlinger's debouncer/Regal/dither,
 -- and applies app-scope EPD mode so UI/Menu/Bookshelf partial buffer swaps update without waveform 16 white flashes.
 local function disarmSurfaceFlingerRegal(env, ffi_mod, vuh_cls, epd_mode, anti_flicker, enable_dither, turbo_level, skip_app_scope)
+    pending_initial_book_open_regal = false
     local target_epd_mode = epd_mode or WaveformClamper.ui_epd_mode or 5
     local target_anti_flicker = (anti_flicker ~= nil) and anti_flicker or 10
     local target_dither = (enable_dither == true) and 1 or 0
@@ -657,6 +659,7 @@ function BooxRefreshManager:installScreenHooks(p_android)
             and not WaveformClamper.scroll_pan_active
             and not isContinuousScrollSession()
         then
+            pending_initial_book_open_regal = false
             local active_android = p_android or getAndroidModule()
             restoreRegalOECIfNeeded(active_android, false)
             local mode = getReaderRegalMode()
@@ -833,9 +836,16 @@ function BooxRefreshManager:installScreenHooks(p_android)
             if WaveformClamper.scroll_pan_active or isContinuousScrollSession() then
                 return Screen.refreshUIImp(self_scr, x, y, w, h)
             end
+            local mode = getReaderRegalMode()
+            if pending_initial_book_open_regal then
+                pending_initial_book_open_regal = false
+                if method_name == "refreshFullImp" and mode == "regal_plus" then
+                    logger.info("[BooxRefreshManager] Initial book-open refreshFullImp routed to single-pass Regal (refreshUIImp)")
+                    return Screen.refreshUIImp(self_scr, x, y, w, h)
+                end
+            end
             local active_android = p_android or getAndroidModule()
             restoreRegalOECIfNeeded(active_android, false)
-            local mode = getReaderRegalMode()
             withViewUpdateHelper(active_android, function(env, ffi_mod, vuh_cls)
                 armSurfaceFlingerRegalForReader(env, ffi_mod, vuh_cls, mode)
                 logger.info(string.format("[BooxRefreshManager] %s armed SurfaceFlinger Regal (%s) for Reader: scheme(1), antiFlicker(0), byPass(0), clearAppScopeUpdate(0..2), enableRegal(true), enableDither(true), debouncer(%s)",
@@ -860,6 +870,7 @@ function BooxRefreshManager:installScreenHooks(p_android)
                 and WaveformClamper.isReaderDocumentView()
                 and not isContinuousScrollSession()
             then
+                pending_initial_book_open_regal = false
                 local active_android = p_android or getAndroidModule()
                 restoreRegalOECIfNeeded(active_android, false)
                 local mode = getReaderRegalMode()
@@ -1500,6 +1511,7 @@ function BooxRefreshManager:onReaderReady()
     local active_android = getAndroidModule()
     if active_android then
         local mode = getReaderRegalMode()
+        pending_initial_book_open_regal = (mode == "regal_plus")
         withViewUpdateHelper(active_android, function(env, ffi_mod, vuh_cls)
             armSurfaceFlingerRegalForReader(env, ffi_mod, vuh_cls, mode)
             logger.info(string.format("[BooxRefreshManager] onReaderReady armed SurfaceFlinger Regal (%s) for non-scrolly book", mode))
@@ -1510,6 +1522,7 @@ function BooxRefreshManager:onReaderReady()
 end
 
 function BooxRefreshManager:onSuspend()
+    pending_initial_book_open_regal = false
     cancelScrollTimers()
     cancelDitherOverrideTimer()
     restoreReaderPagingPanRates(active_scroll_rp)
@@ -1525,6 +1538,7 @@ function BooxRefreshManager:onSuspend()
 end
 
 function BooxRefreshManager:onPause()
+    pending_initial_book_open_regal = false
     cancelScrollTimers()
     cancelDitherOverrideTimer()
     restoreReaderPagingPanRates(active_scroll_rp)
@@ -1544,6 +1558,7 @@ function BooxRefreshManager:onResume()
 end
 
 function BooxRefreshManager:onDestroy()
+    pending_initial_book_open_regal = false
     cancelScrollTimers()
     cancelDitherOverrideTimer()
     restoreReaderPagingPanRates(active_scroll_rp)
@@ -1645,6 +1660,7 @@ function BooxRefreshManager:addToMainMenu(menu_items)
                     keep_menu_open = true,
                     sub_item_table_func = function()
                         local function selectReaderRegalMode(mode, touchmenu_instance)
+                            pending_initial_book_open_regal = false
                             if G_reader_settings and G_reader_settings.saveSetting then
                                 G_reader_settings:saveSetting("boox_refresh_manager_reader_regal_mode", mode)
                                 pcall(function() G_reader_settings:flush() end)
